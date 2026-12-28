@@ -7,6 +7,7 @@
 #include <dlfcn.h>
 #include <dirent.h>
 #include <algorithm>
+#include <math.h>
 #include <stdint.h>
 
 #define EXPORT extern "C" __attribute__((visibility("default")))
@@ -37,6 +38,9 @@ static const char* CUACA_[] = { "EXTRASUNNY", "CLEAR", "CLOUDS", "RAIN", "THUNDE
 static const int JAM[] = { 0, 3, 6, 9, 12, 15, 18, 21 };
 static bool g_mele = false, g_boom = false, g_api = false, g_lari = false;
 static bool g_lambat = false, g_bulan = false, g_malam = false, g_panas = false, g_jamStop = false, g_mobilKebal = false;
+static bool g_noHud = false;
+static int g_cam = 0;
+static float g_pos[3], g_pitch = 0, g_yaw = 0;
 static float MENU_X = 0.305f;  // titik tengah menu, ubah kalau masih ketutup tombol
 static std::vector<std::string> g_mod;
 static int g_terkunci = 0;  // jumlah dlc.rpf yang gak kebaca
@@ -111,6 +115,7 @@ static std::vector<std::string> isi() {
         auto t = [&](const char* n, bool on) { v.push_back(std::string(n) + (on ? ": ON" : ": OFF")); };
         t("Slow Motion", g_lambat); t("Gravitasi Bulan", g_bulan); t("Night Vision", g_malam);
         t("Thermal Vision", g_panas); t("Stop Waktu", g_jamStop); t("Mobil Kebal", g_mobilKebal);
+        v.push_back("Free Camera"); t("Sembunyiin HUD", g_noHud);
     }
     else if (hal == MOBIL) { v.push_back("Benerin Mobil"); v.push_back("Mod Vehicles"); for (const char* m : MODEL_MOBIL) v.push_back(m); }
     else for (const Ped& p : DAFTAR_PED) {
@@ -242,6 +247,53 @@ static void keWaypoint(int me) {
     native("SET_PED_COORDS_KEEP_VEHICLE", A(me), F(x), F(y), F(600.0f));
 }
 
+static float analog(int c);
+
+static void vektor(const char* nama, int argumen, int jumlah, float* hasil) {
+    const uint64_t in[] = { A(argumen) };
+    uint64_t out[8] = {0};
+    if (g_call(nama, in, jumlah, out))
+        for (int i = 0; i < 3; i++) memcpy(&hasil[i], &out[i], 4);
+}
+
+static void mulaiCam() {
+    float rot[3] = {0, 0, 0};
+    vektor("GET_GAMEPLAY_CAM_COORD", 0, 0, g_pos);
+    vektor("GET_GAMEPLAY_CAM_ROT", 2, 1, rot);
+    g_pitch = rot[0];
+    g_yaw = rot[2];
+    g_cam = native("CREATE_CAM", S("DEFAULT_SCRIPTED_CAMERA"), A(1));
+    if (!g_cam) return;
+    native("RENDER_SCRIPT_CAMS", A(1), A(0), A(0), A(1), A(0));
+    native("FREEZE_ENTITY_POSITION", A(native("PLAYER_PED_ID")), A(1));
+    g_open = false;
+}
+
+static void stopCam() {
+    if (!g_cam) return;
+    native("RENDER_SCRIPT_CAMS", A(0), A(0), A(0), A(1), A(0));
+    native("DESTROY_CAM", A(g_cam), A(0));
+    native("CLEAR_FOCUS");
+    native("FREEZE_ENTITY_POSITION", A(native("PLAYER_PED_ID")), A(0));
+    g_cam = 0;
+}
+
+// Analog = maju/geser, usap layar = liat, lari = naik, lompat = turun
+static void jalanCam(int dt) {
+    for (int c : {19, 21, 22, 30, 31}) native("DISABLE_CONTROL_ACTION", A(0), A(c), A(1));
+    float t = dt / 1000.0f;
+    g_yaw -= analog(1) * 3.0f;
+    g_pitch = std::max(-89.0f, std::min(89.0f, g_pitch - analog(2) * 3.0f));
+    float yaw = g_yaw * 0.0174533f, pitch = g_pitch * 0.0174533f;
+    float maju = -analog(31) * 15.0f * t, geser = analog(30) * 15.0f * t;
+    g_pos[0] += -sinf(yaw) * cosf(pitch) * maju + cosf(yaw) * geser;
+    g_pos[1] += cosf(yaw) * cosf(pitch) * maju + sinf(yaw) * geser;
+    g_pos[2] += sinf(pitch) * maju + (analog(21) - analog(22)) * 10.0f * t;
+    native("SET_CAM_COORD", A(g_cam), F(g_pos[0]), F(g_pos[1]), F(g_pos[2]));
+    native("SET_CAM_ROT", A(g_cam), F(g_pitch), F(0.0f), F(g_yaw), A(2));
+    native("SET_FOCUS_POS_AND_VEL", F(g_pos[0]), F(g_pos[1]), F(g_pos[2]), F(0.0f), F(0.0f), F(0.0f));
+}
+
 static void ok() {
     std::vector<std::string> v = isi();
     int me = native("PLAYER_PED_ID");
@@ -279,6 +331,8 @@ static void ok() {
         else if (sel == 11) { g_panas = !g_panas; native("SET_SEETHROUGH", A(g_panas)); }
         else if (sel == 12) { g_jamStop = !g_jamStop; native("PAUSE_CLOCK", A(g_jamStop)); }
         else if (sel == 13) { g_mobilKebal = !g_mobilKebal; if (car) native("SET_ENTITY_INVINCIBLE", A(car), A(g_mobilKebal)); }
+        else if (sel == 14) mulaiCam();
+        else if (sel == 15) g_noHud = !g_noHud;
     } else if (hal == TELEPORT) {
         if (sel <= (int)(sizeof(TEMPAT) / sizeof(TEMPAT[0]))) {
             const Tempat& t = TEMPAT[sel - 1];
@@ -422,6 +476,13 @@ EXPORT void luvhub_plugin_tick() {
     if (g_boom) native("SET_EXPLOSIVE_AMMO_THIS_FRAME", A(native("PLAYER_ID")));
     if (g_api) native("SET_FIRE_AMMO_THIS_FRAME", A(native("PLAYER_ID")));
 
+    if (g_noHud || g_cam) native("HIDE_HUD_AND_RADAR_THIS_FRAME");
+    if (g_cam) {
+        jalanCam(dt);
+        if (tekan(19)) stopCam();  // beralih karakter = keluar free camera
+        return;
+    }
+
     if (!g_open) {
         // Ketuk tombol beralih karakter (19) = buka. Ganti karakter bawaan dimatiin
         native("DISABLE_CONTROL_ACTION", A(0), A(19), A(1));
@@ -454,5 +515,6 @@ EXPORT void luvhub_plugin_unload() {
     native("SET_NIGHTVISION", A(0));
     native("SET_SEETHROUGH", A(0));
     native("PAUSE_CLOCK", A(0));
+    stopCam();
     g_call = nullptr;
 }
