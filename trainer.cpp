@@ -5,6 +5,8 @@
 #include <vector>
 #include "daftar_ped.h"
 #include <dlfcn.h>
+#include <dirent.h>
+#include <algorithm>
 #include <stdint.h>
 
 #define EXPORT extern "C" __attribute__((visibility("default")))
@@ -26,30 +28,37 @@ static int native(const char* name, T... args) {
 
 
 
-// Kontrol: kamera (0) 3x = buka. Pas kebuka: kamera = naik, ganti karakter (19) = turun, HP (27) = OK.
-enum Hal { UTAMA, PLAYER, MOBIL, KATEGORI, PED, TELEPORT, SENJATA, CUACA, WAKTU, MODKEN, MISC };
+// Kontrol: ganti karakter (19) = buka. Pas kebuka: kamera (0) = naik, ganti karakter = turun, HP (27) = OK.
+enum Hal { UTAMA, PLAYER, MOBIL, KATEGORI, PED, TELEPORT, SENJATA, CUACA, WAKTU, MODKEN, MISC, PLAYERS, SPOONER, SETELAN };
 struct Tempat { const char* nama; float x, y, z; };
 static const Tempat TEMPAT[] = { {"Rumah Michael",-802,175,72}, {"Bandara LS",-1037,-2737,20}, {"Sandy Shores",1747,3273,41}, {"Gunung Chiliad",450,5566,796} };
-static const char* SENJATA_[] = { "WEAPON_PISTOL", "WEAPON_SMG", "WEAPON_ASSAULTRIFLE", "WEAPON_PUMPSHOTGUN", "WEAPON_RPG", "WEAPON_KNIFE" };
-static const char* CUACA_[] = { "EXTRASUNNY", "CLEAR", "CLOUDS", "RAIN", "THUNDER", "FOGGY", "XMAS" };
-static const int JAM[] = { 0, 6, 12, 18 };
+static const char* SENJATA_[] = { "WEAPON_PISTOL", "WEAPON_SMG", "WEAPON_ASSAULTRIFLE", "WEAPON_PUMPSHOTGUN", "WEAPON_RPG", "WEAPON_KNIFE", "WEAPON_COMBATPISTOL", "WEAPON_MICROSMG", "WEAPON_CARBINERIFLE", "WEAPON_SNIPERRIFLE", "WEAPON_MINIGUN", "WEAPON_GRENADE", "WEAPON_BAT" };
+static const char* CUACA_[] = { "EXTRASUNNY", "CLEAR", "CLOUDS", "RAIN", "THUNDER", "FOGGY", "XMAS", "OVERCAST", "SMOG", "CLEARING", "BLIZZARD" };
+static const int JAM[] = { 0, 3, 6, 9, 12, 15, 18, 21 };
+static float MENU_X = 0.34f;  // titik tengah menu, ubah kalau masih ketutup tombol
 static std::vector<std::string> g_mod;
+static int g_terkunci = 0;  // jumlah dlc.rpf yang gak kebaca
 static bool g_ammo = false, g_jump = false, g_noWanted = false, g_hilang = false;
 static Hal hal = UTAMA;
 static bool g_open = false, g_god = false;
-static int sel = 0, taps = 0, tapMs = 0, last = 0, mauPed = 0, mauMobil = 0, tungguMs = 0;
+static int sel = 0, last = 0, mauPed = 0, mauMobil = 0, tungguMs = 0;
 static const char* kat = "";
-static const char* MODEL_MOBIL[] = { "adder", "sultan", "banshee", "futo", "police", "bati" };
+static int mauObjek = 0;
+static const char* OBJEK[] = { "prop_mp_ramp_01", "prop_mp_ramp_02", "prop_roadcone02a", "prop_barrier_work05", "prop_bench_01a", "prop_container_01a", "prop_beach_fire" };
+static const char* MODEL_MOBIL[] = { "adder", "sultan", "banshee", "futo", "police", "bati", "zentorno", "t20", "elegy2", "dominator", "sanchez", "buzzard", "lazer", "rhino" };
 
 static std::vector<std::string> isi() {
-    if (hal == UTAMA) return {"Player Options", "Vehicle Options", "Teleport Options", "Weapon Options", "Weather Options", "Time Options", "Mod Vehicles", "Misc Options", "Close"};
-    if (hal == PLAYER) return {"< Kembali", g_god ? "God Mode: ON" : "God Mode: OFF", "Isi Darah", "Ganti Model"};
+    if (hal == UTAMA) return {"Players", "Player Options", "Vehicle Options", "Teleport Options", "Weapon Options", "Weather Options", "Time Options", "Object Spooner", "Misc Options", "Settings"};
+    if (hal == PLAYER) return {"< Kembali", g_god ? "God Mode: ON" : "God Mode: OFF", "Isi Darah", "Ganti Model", "Isi Armor"};
     std::vector<std::string> v = {"< Kembali"};
-    if (hal == TELEPORT) { for (const Tempat& t : TEMPAT) v.push_back(t.nama); }
-    else if (hal == SENJATA) { for (const char* w : SENJATA_) v.push_back(w + 7); }
+    if (hal == PLAYERS) v.push_back("Player 1 (lu)");
+    else if (hal == SPOONER) { for (const char* o : OBJEK) v.push_back(o + 5); }
+    else if (hal == SETELAN) { v.push_back("Geser Menu Kiri"); v.push_back("Geser Menu Kanan"); v.push_back("Tutup Menu"); }
+    else if (hal == TELEPORT) { for (const Tempat& t : TEMPAT) v.push_back(t.nama); v.push_back("Ke Waypoint"); }
+    else if (hal == SENJATA) { v.push_back("Semua Senjata"); for (const char* w : SENJATA_) v.push_back(w + 7); }
     else if (hal == CUACA) { for (const char* c : CUACA_) v.push_back(c); }
     else if (hal == WAKTU) { for (int j : JAM) v.push_back("Jam " + std::to_string(j)); }
-    else if (hal == MODKEN) { for (auto& m : g_mod) v.push_back(m); }
+    else if (hal == MODKEN) { for (auto& m : g_mod) v.push_back(m); if (g_terkunci) v.push_back("Gak kebaca: " + std::to_string(g_terkunci) + " dlc"); }
     else if (hal == MISC) {
         v.push_back(g_ammo ? "Peluru Tak Habis: ON" : "Peluru Tak Habis: OFF");
         v.push_back(g_jump ? "Super Jump: ON" : "Super Jump: OFF");
@@ -58,7 +67,7 @@ static std::vector<std::string> isi() {
         v.push_back("Balikin Mobil");
         v.push_back("Ngebut!");
     }
-    else if (hal == MOBIL) { v.push_back("Benerin Mobil"); for (const char* m : MODEL_MOBIL) v.push_back(m); }
+    else if (hal == MOBIL) { v.push_back("Benerin Mobil"); v.push_back("Mod Vehicles"); for (const char* m : MODEL_MOBIL) v.push_back(m); }
     else for (const Ped& p : DAFTAR_PED) {
         if (hal == KATEGORI) { if (v.size() == 1 || v.back() != p.kategori) v.push_back(p.kategori); }
         else if (!strcmp(p.kategori, kat)) v.push_back(p.nama);
@@ -73,38 +82,123 @@ static void minta(int& slot, const char* model) {
     tungguMs = 5000;
 }
 
-// Game gak bisa nyebutin mod sendiri: nama spawn dibaca dari mod_kendaraan.txt, lalu dicek ada atau kagak
+
+
+static void tambahMod(const std::string& nama) {
+    if (std::find(g_mod.begin(), g_mod.end(), nama) != g_mod.end()) return;
+    int h = native("GET_HASH_KEY", S(nama.c_str()));
+    if (h && (native("IS_MODEL_IN_CDIMAGE", A(h)) & 0xff) && (native("IS_MODEL_A_VEHICLE", A(h)) & 0xff))
+        g_mod.push_back(nama);
+}
+
+// Baca daftar nama di RPF7 (yang OPEN / gak dienkripsi). Nama file .yft = nama spawn
+static bool bacaRpf(FILE* f, long awal, int dalam) {
+    uint32_t h[4];
+    if (fseek(f, awal, SEEK_SET) || fread(h, 4, 4, f) != 4 || h[0] != 0x52504637) return false;
+    if (h[3] != 0x4E45504F && h[3] != 0) return false;
+    uint32_t n = h[1], pjg = h[2] & 0x0FFFFFFF, geser = (h[2] >> 28) & 7;
+    if (n > 100000 || pjg > 4000000) return false;
+    std::vector<uint8_t> e((size_t)n * 16);
+    std::vector<char> nm(pjg + 1, 0);
+    if (fread(e.data(), 1, e.size(), f) != e.size() || fread(nm.data(), 1, pjg, f) != pjg) return false;
+    for (uint32_t i = 0; i < n; i++) {
+        const uint8_t* p = &e[(size_t)i * 16];
+        uint32_t dua;
+        memcpy(&dua, p + 4, 4);
+        if (dua == 0x7FFFFF00) continue;  // folder
+        uint32_t no = (uint32_t)(p[0] | p[1] << 8) << geser;
+        if (no >= pjg) continue;
+        std::string nama = &nm[no];
+        for (char& c : nama) if (c >= 'A' && c <= 'Z') c += 32;
+        size_t titik = nama.find_last_of('.');
+        if (titik == std::string::npos) continue;
+        std::string ext = nama.substr(titik), dasar = nama.substr(0, titik);
+        if (ext == ".rpf" && dalam < 4) {
+            long off = (long)((p[5] | p[6] << 8 | p[7] << 16) & 0x7FFFFF) * 512;
+            bacaRpf(f, awal + off, dalam + 1);
+        } else if (ext == ".yft") {
+            if (dasar.size() > 3 && dasar.compare(dasar.size() - 3, 3, "_hi") == 0) dasar.resize(dasar.size() - 3);
+            tambahMod(dasar);
+        }
+    }
+    return true;
+}
+
+static std::string folderPlugin() {
+    Dl_info info;
+    if (!dladdr((void*)&folderPlugin, &info) || !info.dli_fname) return "";
+    std::string d = info.dli_fname;
+    return d.substr(0, d.find_last_of('/') + 1);
+}
+
+// Folder dlcpacks: isi path-nya di lokasi_dlcpacks.txt, default-nya <folder plugin>/dlcpacks
+static void scanDlc() {
+    std::string root = folderPlugin() + "dlcpacks";
+    if (FILE* f = fopen((folderPlugin() + "lokasi_dlcpacks.txt").c_str(), "r")) {
+        char b[512];
+        if (fgets(b, sizeof(b), f)) { b[strcspn(b, "\r\n")] = 0; if (b[0]) root = b; }
+        fclose(f);
+    }
+    DIR* d = opendir(root.c_str());
+    if (!d) return;
+    while (dirent* x = readdir(d)) {
+        if (x->d_name[0] == '.') continue;
+        FILE* f = fopen((root + "/" + x->d_name + "/dlc.rpf").c_str(), "rb");
+        if (!f) continue;
+        if (!bacaRpf(f, 0, 0)) g_terkunci++;
+        fclose(f);
+    }
+    closedir(d);
+}
+
+// Gabungan: hasil scan dlcpacks + daftar manual mod_kendaraan.txt
 static void scanMod() {
     g_mod.clear();
-    Dl_info info;
-    std::string dir;
-    if (dladdr((void*)&scanMod, &info) && info.dli_fname) {
-        dir = info.dli_fname;
-        dir = dir.substr(0, dir.find_last_of('/') + 1);
-    }
-    FILE* f = fopen((dir + "mod_kendaraan.txt").c_str(), "r");
+    g_terkunci = 0;
+    scanDlc();
+    FILE* f = fopen((folderPlugin() + "mod_kendaraan.txt").c_str(), "r");
     if (!f) return;
     char baris[64];
     while (fgets(baris, sizeof(baris), f)) {
         baris[strcspn(baris, "\r\n ")] = 0;
-        int h = baris[0] ? native("GET_HASH_KEY", S(baris)) : 0;
-        if (h && (native("IS_MODEL_IN_CDIMAGE", A(h)) & 0xff) && (native("IS_MODEL_A_VEHICLE", A(h)) & 0xff))
-            g_mod.push_back(baris);
+        if (baris[0]) tambahMod(baris);
     }
     fclose(f);
+}
+
+static void beriSenjata(int me, const char* nama, bool pakai) {
+    native("GIVE_WEAPON_TO_PED", A(me), A(native("GET_HASH_KEY", S(nama))), A(250), A(0), A(pakai));
+}
+
+// Dijatuhin dari atas pake parasut, jadi gak nembus tanah
+static void keWaypoint(int me) {
+    if (!(native("IS_WAYPOINT_ACTIVE") & 0xff)) return;
+    const uint64_t in[] = { A(native("GET_FIRST_BLIP_INFO_ID", A(8))) };
+    uint64_t out[8] = {0};
+    if (!g_call("GET_BLIP_INFO_ID_COORD", in, 1, out)) return;
+    float x, y;
+    memcpy(&x, &out[0], 4);
+    memcpy(&y, &out[1], 4);
+    beriSenjata(me, "GADGET_PARACHUTE", false);
+    native("SET_PED_COORDS_KEEP_VEHICLE", A(me), F(x), F(y), F(600.0f));
 }
 
 static void ok() {
     std::vector<std::string> v = isi();
     int me = native("PLAYER_PED_ID");
     if (hal == UTAMA) {
-        const Hal tujuan[] = { PLAYER, MOBIL, TELEPORT, SENJATA, CUACA, WAKTU, MODKEN, MISC };
-        if (sel == 6) scanMod();
-        if (sel < 8) pindah(tujuan[sel]); else g_open = false;
+        const Hal tujuan[] = { PLAYERS, PLAYER, MOBIL, TELEPORT, SENJATA, CUACA, WAKTU, SPOONER, MISC, SETELAN };
+        pindah(tujuan[sel]);
         return;
     }
-    if (sel == 0) { pindah(hal == PED ? KATEGORI : hal == KATEGORI ? PLAYER : UTAMA); return; }
-    if (hal == MODKEN) minta(mauMobil, g_mod[sel - 1].c_str());
+    if (sel == 0) { pindah(hal == PED ? KATEGORI : hal == KATEGORI ? PLAYER : hal == MODKEN ? MOBIL : UTAMA); return; }
+    if (hal == PLAYERS) pindah(PLAYER);
+    else if (hal == SPOONER) minta(mauObjek, OBJEK[sel - 1]);
+    else if (hal == SETELAN) {
+        if (sel == 1) MENU_X = std::max(0.12f, MENU_X - 0.05f);
+        else if (sel == 2) MENU_X = std::min(0.88f, MENU_X + 0.05f);
+        else g_open = false;
+    } else if (hal == MODKEN) { if (sel <= (int)g_mod.size()) minta(mauMobil, g_mod[sel - 1].c_str()); }
     else if (hal == MISC) {
         int car = (native("IS_PED_IN_ANY_VEHICLE", A(me), A(0)) & 0xff) ? native("GET_VEHICLE_PED_IS_IN", A(me), A(0)) : 0;
         if (sel == 1) { g_ammo = !g_ammo; native("SET_PED_INFINITE_AMMO_CLIP", A(me), A(g_ammo)); }
@@ -114,18 +208,23 @@ static void ok() {
         else if (sel == 5 && car) native("SET_VEHICLE_ON_GROUND_PROPERLY", A(car));
         else if (sel == 6 && car) native("SET_VEHICLE_FORWARD_SPEED", A(car), F(60.0f));
     } else if (hal == TELEPORT) {
-        const Tempat& t = TEMPAT[sel - 1];
-        native("SET_PED_COORDS_KEEP_VEHICLE", A(me), F(t.x), F(t.y), F(t.z));
+        if (sel <= (int)(sizeof(TEMPAT) / sizeof(TEMPAT[0]))) {
+            const Tempat& t = TEMPAT[sel - 1];
+            native("SET_PED_COORDS_KEEP_VEHICLE", A(me), F(t.x), F(t.y), F(t.z));
+        } else keWaypoint(me);
     } else if (hal == SENJATA) {
-        native("GIVE_WEAPON_TO_PED", A(me), A(native("GET_HASH_KEY", S(SENJATA_[sel - 1]))), A(250), A(0), A(1));
+        if (sel == 1) for (const char* w : SENJATA_) beriSenjata(me, w, false);
+        else beriSenjata(me, SENJATA_[sel - 2], true);
     } else if (hal == CUACA) native("SET_WEATHER_TYPE_NOW_PERSIST", S(CUACA_[sel - 1]));
     else if (hal == WAKTU) native("SET_CLOCK_TIME", A(JAM[sel - 1]), A(0), A(0));
     else if (hal == PLAYER) {
         if (sel == 1) { g_god = !g_god; native("SET_ENTITY_INVINCIBLE", A(me), A(g_god)); }
         else if (sel == 2) native("SET_ENTITY_HEALTH", A(me), A(native("GET_ENTITY_MAX_HEALTH", A(me))), A(0));
-        else pindah(KATEGORI);
+        else if (sel == 3) pindah(KATEGORI);
+        else native("SET_PED_ARMOUR", A(me), A(100));
     } else if (hal == MOBIL) {
-        if (sel > 1) minta(mauMobil, MODEL_MOBIL[sel - 2]);
+        if (sel == 2) { scanMod(); pindah(MODKEN); }
+        else if (sel > 2) minta(mauMobil, MODEL_MOBIL[sel - 3]);
         else if (native("IS_PED_IN_ANY_VEHICLE", A(me), A(0)) & 0xff)
             native("SET_VEHICLE_FIXED", A(native("GET_VEHICLE_PED_IS_IN", A(me), A(0))));
     } else if (hal == KATEGORI) {
@@ -140,7 +239,7 @@ static void ok() {
 
 // Model butuh beberapa frame buat ke-load
 static void muat(int dt) {
-    int* slot = mauPed ? &mauPed : mauMobil ? &mauMobil : nullptr;
+    int* slot = mauPed ? &mauPed : mauMobil ? &mauMobil : mauObjek ? &mauObjek : nullptr;
     if (!slot) return;
     int model = *slot;
     tungguMs -= dt;
@@ -158,8 +257,13 @@ static void muat(int dt) {
             for (int i = 0; i < 3; i++) memcpy(&at[i], &out[i], 4);
             int raw = native("GET_ENTITY_HEADING", A(me));
             memcpy(&h, &raw, 4);
+            if (slot == &mauObjek) {
+                int obj = native("CREATE_OBJECT", A(model), F(at[0]), F(at[1]), F(at[2]), A(0), A(0), A(0));
+                if (obj) native("PLACE_OBJECT_ON_GROUND_PROPERLY", A(obj));
+            } else {
             int veh = native("CREATE_VEHICLE", A(model), F(at[0]), F(at[1]), F(at[2]), F(h), A(0), A(0));
             if (veh) native("SET_VEHICLE_ON_GROUND_PROPERLY", A(veh));
+            }
         }
     }
     native("SET_MODEL_AS_NO_LONGER_NEEDED", A(model));
@@ -167,7 +271,7 @@ static void muat(int dt) {
 }
 
 static void kotak(float y, float h, int r, int g, int b, int a) {  // y = tepi atas
-    native("DRAW_RECT", F(0.135f), F(y + h / 2), F(0.23f), F(h), A(r), A(g), A(b), A(a));
+    native("DRAW_RECT", F(MENU_X), F(y + h / 2), F(0.23f), F(h), A(r), A(g), A(b), A(a));
 }
 
 static void tulis(const char* s, float x, float y, float skala, int font) {
@@ -179,28 +283,25 @@ static void tulis(const char* s, float x, float y, float skala, int font) {
     native("END_TEXT_COMMAND_DISPLAY_TEXT", F(x), F(y), A(0));
 }
 
-// Gaya Menyoo: header biru, baris terpilih oranye, footer biru
+// Gaya Menyoo: header biru, logo gede, baris terpilih oranye, footer biru + nomor
 static void gambar() {
     std::vector<std::string> v = isi();
     int n = (int)v.size(), awal = sel / 10 * 10;
-    float y = 0.10f;
-    kotak(y, 0.09f, 70, 190, 215, 255);
-    tulis("menyoo", 0.095f, y + 0.015f, 0.9f, 4);
-    y += 0.09f;
-    static const char* JUDUL[] = { "MAIN MENU", "PLAYER OPTIONS", "VEHICLE OPTIONS", "PED CATEGORY", "MODEL CHANGER", "TELEPORT OPTIONS", "WEAPON OPTIONS", "WEATHER OPTIONS", "TIME OPTIONS", "MOD VEHICLES", "MISC OPTIONS" };
-    std::string nomor = std::to_string(sel + 1) + " / " + std::to_string(n);
-    kotak(y, 0.035f, 0, 0, 0, 255);
-    tulis(JUDUL[hal], 0.028f, y + 0.003f, 0.35f, 0);
-    tulis(nomor.c_str(), 0.20f, y + 0.003f, 0.35f, 0);
-    y += 0.035f;
+    float y = 0.08f, kiri = MENU_X - 0.108f;
+    kotak(y, 0.11f, 70, 190, 215, 255);
+    tulis("menyoo", MENU_X - 0.055f, y + 0.018f, 1.1f, 7);
+    y += 0.11f;
     for (int i = awal; i < n && i < awal + 10; i++, y += 0.042f) {
         if (i == sel) kotak(y, 0.042f, 230, 70, 20, 255);
-        else kotak(y, 0.042f, 0, 0, 0, 170);
+        else kotak(y, 0.042f, 0, 0, 0, 160);
         std::string baris = v[i];
-        if (hal == UTAMA || hal == KATEGORI) baris += " >";
-        tulis(baris.c_str(), 0.028f, y + 0.004f, 0.45f, 4);
+        bool sub = hal == UTAMA || hal == KATEGORI || (hal == MOBIL && i == 2) || (hal == PLAYER && i == 3);
+        if (sub) baris += i == sel ? " >" : " ~b~>";
+        tulis(baris.c_str(), kiri, y + 0.004f, 0.48f, 4);
     }
-    kotak(y, 0.02f, 70, 190, 215, 255);
+    kotak(y, 0.04f, 70, 190, 215, 255);
+    std::string nomor = std::to_string(sel + 1) + " / " + std::to_string(n);
+    tulis(nomor.c_str(), MENU_X + 0.07f, y + 0.006f, 0.35f, 0);
 }
 
 static bool tekan(int c) { return native("IS_DISABLED_CONTROL_JUST_PRESSED", A(0), A(c)) & 0xff; }
@@ -211,7 +312,7 @@ EXPORT bool luvhub_plugin_init() {
     g_call = (CallNative)dlsym(lib, "luvhub_call_native_name");
     pindah(UTAMA);
     g_open = g_god = false;
-    taps = tapMs = last = mauPed = mauMobil = 0;
+    last = mauPed = mauMobil = mauObjek = 0;
     return g_call != nullptr;
 }
 
@@ -227,11 +328,9 @@ EXPORT void luvhub_plugin_tick() {
     if (g_noWanted) native("CLEAR_PLAYER_WANTED_LEVEL", A(native("PLAYER_ID")));
 
     if (!g_open) {
-        if (tapMs > 0) tapMs -= dt; else taps = 0;
-        if (native("IS_CONTROL_JUST_PRESSED", A(0), A(0)) & 0xff) {
-            if (taps == 0) tapMs = 2000;
-            if (++taps >= 3) { g_open = true; taps = 0; pindah(UTAMA); }
-        }
+        // Ketuk tombol beralih karakter (19) = buka. Ganti karakter bawaan dimatiin
+        native("DISABLE_CONTROL_ACTION", A(0), A(19), A(1));
+        if (tekan(19)) { g_open = true; pindah(UTAMA); }
         return;
     }
 
