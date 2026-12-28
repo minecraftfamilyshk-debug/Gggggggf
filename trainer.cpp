@@ -8,6 +8,7 @@
 #include <dirent.h>
 #include <algorithm>
 #include <math.h>
+#include <SLES/OpenSLES.h>
 #include <stdint.h>
 
 #define EXPORT extern "C" __attribute__((visibility("default")))
@@ -29,7 +30,7 @@ static int native(const char* name, T... args) {
 
 
 
-// Kontrol: ganti karakter (19) = buka. Pas kebuka: analog atas/bawah = pilih, ganti karakter = tutup, HP (27) = OK.
+// Kontrol: ganti senjata 2x = buka. Pas kebuka: analog = pilih, HP (27) = OK, ganti karakter (19) = tutup.
 enum Hal { UTAMA, PLAYER, MOBIL, KATEGORI, PED, TELEPORT, SENJATA, CUACA, WAKTU, MODKEN, MISC, PLAYERS, SPOONER, SETELAN, PROP_GRUP, PROP_ITEM };
 struct Tempat { const char* nama; float x, y, z; };
 static const Tempat TEMPAT[] = { {"Rumah Michael",-802,175,72}, {"Bandara LS",-1037,-2737,20}, {"Sandy Shores",1747,3273,41}, {"Gunung Chiliad",450,5566,796} };
@@ -280,7 +281,7 @@ static void stopCam() {
 
 // Analog = maju/geser, usap layar = liat, lari = naik, lompat = turun
 static void jalanCam(int dt) {
-    for (int c : {19, 21, 22, 30, 31}) native("DISABLE_CONTROL_ACTION", A(0), A(c), A(1));
+    for (int c : {19, 21, 22, 30, 31, 37}) native("DISABLE_CONTROL_ACTION", A(0), A(c), A(1));
     float t = dt / 1000.0f;
     g_yaw -= analog(1) * 3.0f;
     g_pitch = std::max(-89.0f, std::min(89.0f, g_pitch - analog(2) * 3.0f));
@@ -451,6 +452,45 @@ static int g_arah = 0, g_ulang = 0;
 
 static bool tekan(int c) { return native("IS_DISABLED_CONTROL_JUST_PRESSED", A(0), A(c)) & 0xff; }
 
+// Suara pas pertama kali buka menu. OpenSL dimuat lewat dlopen, jadi gak perlu flag link
+static SLObjectItf g_sl = nullptr, g_mix = nullptr, g_player = nullptr;
+static bool g_sudahBunyi = false;
+
+static void bunyi() {
+    if (g_sudahBunyi) return;
+    g_sudahBunyi = true;
+    void* lib = dlopen("libOpenSLES.so", RTLD_NOW);
+    if (!lib) return;
+    typedef SLresult (*Buat)(SLObjectItf*, SLuint32, const SLEngineOption*, SLuint32, const SLInterfaceID*, const SLboolean*);
+    Buat buat = (Buat)dlsym(lib, "slCreateEngine");
+    SLInterfaceID* idEngine = (SLInterfaceID*)dlsym(lib, "SL_IID_ENGINE");
+    SLInterfaceID* idPlay = (SLInterfaceID*)dlsym(lib, "SL_IID_PLAY");
+    if (!buat || !idEngine || !idPlay || buat(&g_sl, 0, nullptr, 0, nullptr, nullptr) != SL_RESULT_SUCCESS) return;
+    SLEngineItf engine;
+    if ((*g_sl)->Realize(g_sl, SL_BOOLEAN_FALSE) != SL_RESULT_SUCCESS ||
+        (*g_sl)->GetInterface(g_sl, *idEngine, &engine) != SL_RESULT_SUCCESS) return;
+    if ((*engine)->CreateOutputMix(engine, &g_mix, 0, nullptr, nullptr) != SL_RESULT_SUCCESS ||
+        (*g_mix)->Realize(g_mix, SL_BOOLEAN_FALSE) != SL_RESULT_SUCCESS) return;
+    static std::string uri;
+    uri = "file://" + folderPlugin() + "gta-5-notification.mp3";
+    SLDataLocator_URI lokasi = { SL_DATALOCATOR_URI, (SLchar*)uri.c_str() };
+    SLDataFormat_MIME format = { SL_DATAFORMAT_MIME, nullptr, SL_CONTAINERTYPE_UNSPECIFIED };
+    SLDataSource sumber = { &lokasi, &format };
+    SLDataLocator_OutputMix keluar = { SL_DATALOCATOR_OUTPUTMIX, g_mix };
+    SLDataSink tujuan = { &keluar, nullptr };
+    SLPlayItf play;
+    if ((*engine)->CreateAudioPlayer(engine, &g_player, &sumber, &tujuan, 0, nullptr, nullptr) != SL_RESULT_SUCCESS ||
+        (*g_player)->Realize(g_player, SL_BOOLEAN_FALSE) != SL_RESULT_SUCCESS ||
+        (*g_player)->GetInterface(g_player, *idPlay, &play) != SL_RESULT_SUCCESS) return;
+    (*play)->SetPlayState(play, SL_PLAYSTATE_PLAYING);
+}
+
+static void matikanSuara() {
+    for (SLObjectItf* o : { &g_player, &g_mix, &g_sl })
+        if (*o) { (**o)->Destroy(*o); *o = nullptr; }
+    g_sudahBunyi = false;
+}
+
 EXPORT bool luvhub_plugin_init() {
     void* lib = dlopen("libshv_ext.so", RTLD_NOW);
     if (!lib) return false;
@@ -479,18 +519,21 @@ EXPORT void luvhub_plugin_tick() {
     if (g_noHud || g_cam) native("HIDE_HUD_AND_RADAR_THIS_FRAME");
     if (g_cam) {
         jalanCam(dt);
-        if (tekan(19)) stopCam();  // beralih karakter = keluar free camera
+        if (tekan(37) || tekan(19)) stopCam();  // ganti senjata / beralih karakter = balik normal
         return;
     }
 
     if (!g_open) {
-        // Ketuk tombol beralih karakter (19) = buka. Ganti karakter bawaan dimatiin
-        native("DISABLE_CONTROL_ACTION", A(0), A(19), A(1));
-        if (tekan(19)) { g_open = true; pindah(UTAMA); }
+        // Ketuk tombol ganti senjata (37) 2x dalam 0,6 detik = buka
+        static int ketukan = 0;
+        if (tekan(37) || (native("IS_CONTROL_JUST_PRESSED", A(0), A(37)) & 0xff)) {
+            if (ketukan && now - ketukan < 600) { ketukan = 0; g_open = true; pindah(UTAMA); bunyi(); }
+            else ketukan = now;
+        }
         return;
     }
 
-    for (int c : {0, 19, 27, 30, 31}) native("DISABLE_CONTROL_ACTION", A(0), A(c), A(1));
+    for (int c : {0, 19, 27, 30, 31, 37}) native("DISABLE_CONTROL_ACTION", A(0), A(c), A(1));
     if (tekan(19)) { g_open = false; return; }  // beralih karakter = tutup
     int n = (int)isi().size();
     float y = analog(31);
@@ -516,5 +559,6 @@ EXPORT void luvhub_plugin_unload() {
     native("SET_SEETHROUGH", A(0));
     native("PAUSE_CLOCK", A(0));
     stopCam();
+    matikanSuara();
     g_call = nullptr;
 }
