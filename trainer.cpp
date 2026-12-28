@@ -28,7 +28,7 @@ static int native(const char* name, T... args) {
 
 
 
-// Kontrol: ganti karakter (19) = buka. Pas kebuka: analog atas/bawah = pilih, HP (27) = OK.
+// Kontrol: ganti karakter (19) = buka. Pas kebuka: analog atas/bawah = pilih, ganti karakter = tutup, HP (27) = OK.
 enum Hal { UTAMA, PLAYER, MOBIL, KATEGORI, PED, TELEPORT, SENJATA, CUACA, WAKTU, MODKEN, MISC, PLAYERS, SPOONER, SETELAN, PROP_GRUP, PROP_ITEM };
 struct Tempat { const char* nama; float x, y, z; };
 static const Tempat TEMPAT[] = { {"Rumah Michael",-802,175,72}, {"Bandara LS",-1037,-2737,20}, {"Sandy Shores",1747,3273,41}, {"Gunung Chiliad",450,5566,796} };
@@ -37,7 +37,7 @@ static const char* CUACA_[] = { "EXTRASUNNY", "CLEAR", "CLOUDS", "RAIN", "THUNDE
 static const int JAM[] = { 0, 3, 6, 9, 12, 15, 18, 21 };
 static bool g_mele = false, g_boom = false, g_api = false, g_lari = false;
 static bool g_lambat = false, g_bulan = false, g_malam = false, g_panas = false, g_jamStop = false, g_mobilKebal = false;
-static float MENU_X = 0.34f;  // titik tengah menu, ubah kalau masih ketutup tombol
+static float MENU_X = 0.305f;  // titik tengah menu, ubah kalau masih ketutup tombol
 static std::vector<std::string> g_mod;
 static int g_terkunci = 0;  // jumlah dlc.rpf yang gak kebaca
 static bool g_ammo = false, g_jump = false, g_noWanted = false, g_hilang = false;
@@ -364,6 +364,9 @@ static void gambar() {
     int n = (int)v.size(), awal = sel / 10 * 10;
     float y = 0.08f, kiri = MENU_X - 0.108f;
     kotak(y, 0.11f, 70, 190, 215, 255);
+    kotak(y + 0.070f, 0.040f, 255, 255, 255, 25);
+    kotak(y + 0.092f, 0.018f, 255, 255, 255, 45);
+    kotak(y + 0.106f, 0.004f, 255, 255, 255, 110);
     tulis("menyoo", MENU_X - 0.055f, y + 0.018f, 1.1f, 7);
     y += 0.11f;
     for (int i = awal; i < n && i < awal + 10; i++, y += 0.042f) {
@@ -372,8 +375,10 @@ static void gambar() {
         std::string baris = v[i];
         bool sub = hal == UTAMA || hal == KATEGORI || (hal == MOBIL && i == 2) || (hal == PLAYER && i == 3);
         if (sub) baris += i == sel ? " >" : " ~b~>";
-        tulis(baris.c_str(), kiri, y + 0.004f, 0.48f, 4);
+        tulis(baris.c_str(), kiri, y + 0.003f, 0.50f, 4);
     }
+    kotak(y, 0.004f, 255, 255, 255, 255);
+    y += 0.004f;
     kotak(y, 0.04f, 70, 190, 215, 255);
     std::string nomor = std::to_string(sel + 1) + " / " + std::to_string(n);
     tulis(nomor.c_str(), MENU_X + 0.07f, y + 0.006f, 0.35f, 0);
@@ -425,6 +430,7 @@ EXPORT void luvhub_plugin_tick() {
     }
 
     for (int c : {0, 19, 27, 30, 31}) native("DISABLE_CONTROL_ACTION", A(0), A(c), A(1));
+    if (tekan(19)) { g_open = false; return; }  // beralih karakter = tutup
     int n = (int)isi().size();
     float y = analog(31);
     int arah = y < -0.5f ? -1 : y > 0.5f ? 1 : 0;
