@@ -1,5 +1,6 @@
 // Trainer ala Menyoo buat LuvHub. Cara panggil native ngikutin LSPatrol.
 #include <string.h>
+#include <stdio.h>
 #include <string>
 #include <vector>
 #include "daftar_ped.h"
@@ -26,12 +27,14 @@ static int native(const char* name, T... args) {
 
 
 // Kontrol: kamera (0) 3x = buka. Pas kebuka: kamera = naik, ganti karakter (19) = turun, HP (27) = OK.
-enum Hal { UTAMA, PLAYER, MOBIL, KATEGORI, PED, TELEPORT, SENJATA, CUACA, WAKTU };
+enum Hal { UTAMA, PLAYER, MOBIL, KATEGORI, PED, TELEPORT, SENJATA, CUACA, WAKTU, MODKEN, MISC };
 struct Tempat { const char* nama; float x, y, z; };
 static const Tempat TEMPAT[] = { {"Rumah Michael",-802,175,72}, {"Bandara LS",-1037,-2737,20}, {"Sandy Shores",1747,3273,41}, {"Gunung Chiliad",450,5566,796} };
 static const char* SENJATA_[] = { "WEAPON_PISTOL", "WEAPON_SMG", "WEAPON_ASSAULTRIFLE", "WEAPON_PUMPSHOTGUN", "WEAPON_RPG", "WEAPON_KNIFE" };
 static const char* CUACA_[] = { "EXTRASUNNY", "CLEAR", "CLOUDS", "RAIN", "THUNDER", "FOGGY", "XMAS" };
 static const int JAM[] = { 0, 6, 12, 18 };
+static std::vector<std::string> g_mod;
+static bool g_ammo = false, g_jump = false, g_noWanted = false, g_hilang = false;
 static Hal hal = UTAMA;
 static bool g_open = false, g_god = false;
 static int sel = 0, taps = 0, tapMs = 0, last = 0, mauPed = 0, mauMobil = 0, tungguMs = 0;
@@ -39,13 +42,22 @@ static const char* kat = "";
 static const char* MODEL_MOBIL[] = { "adder", "sultan", "banshee", "futo", "police", "bati" };
 
 static std::vector<std::string> isi() {
-    if (hal == UTAMA) return {"Player Options", "Vehicle Options", "Teleport Options", "Weapon Options", "Weather Options", "Time Options", "Close"};
+    if (hal == UTAMA) return {"Player Options", "Vehicle Options", "Teleport Options", "Weapon Options", "Weather Options", "Time Options", "Mod Vehicles", "Misc Options", "Close"};
     if (hal == PLAYER) return {"< Kembali", g_god ? "God Mode: ON" : "God Mode: OFF", "Isi Darah", "Ganti Model"};
     std::vector<std::string> v = {"< Kembali"};
     if (hal == TELEPORT) { for (const Tempat& t : TEMPAT) v.push_back(t.nama); }
     else if (hal == SENJATA) { for (const char* w : SENJATA_) v.push_back(w + 7); }
     else if (hal == CUACA) { for (const char* c : CUACA_) v.push_back(c); }
     else if (hal == WAKTU) { for (int j : JAM) v.push_back("Jam " + std::to_string(j)); }
+    else if (hal == MODKEN) { for (auto& m : g_mod) v.push_back(m); }
+    else if (hal == MISC) {
+        v.push_back(g_ammo ? "Peluru Tak Habis: ON" : "Peluru Tak Habis: OFF");
+        v.push_back(g_jump ? "Super Jump: ON" : "Super Jump: OFF");
+        v.push_back(g_noWanted ? "Anti Buronan: ON" : "Anti Buronan: OFF");
+        v.push_back(g_hilang ? "Tak Terlihat: ON" : "Tak Terlihat: OFF");
+        v.push_back("Balikin Mobil");
+        v.push_back("Ngebut!");
+    }
     else if (hal == MOBIL) { v.push_back("Benerin Mobil"); for (const char* m : MODEL_MOBIL) v.push_back(m); }
     else for (const Ped& p : DAFTAR_PED) {
         if (hal == KATEGORI) { if (v.size() == 1 || v.back() != p.kategori) v.push_back(p.kategori); }
@@ -61,16 +73,47 @@ static void minta(int& slot, const char* model) {
     tungguMs = 5000;
 }
 
+// Game gak bisa nyebutin mod sendiri: nama spawn dibaca dari mod_kendaraan.txt, lalu dicek ada atau kagak
+static void scanMod() {
+    g_mod.clear();
+    Dl_info info;
+    std::string dir;
+    if (dladdr((void*)&scanMod, &info) && info.dli_fname) {
+        dir = info.dli_fname;
+        dir = dir.substr(0, dir.find_last_of('/') + 1);
+    }
+    FILE* f = fopen((dir + "mod_kendaraan.txt").c_str(), "r");
+    if (!f) return;
+    char baris[64];
+    while (fgets(baris, sizeof(baris), f)) {
+        baris[strcspn(baris, "\r\n ")] = 0;
+        int h = baris[0] ? native("GET_HASH_KEY", S(baris)) : 0;
+        if (h && (native("IS_MODEL_IN_CDIMAGE", A(h)) & 0xff) && (native("IS_MODEL_A_VEHICLE", A(h)) & 0xff))
+            g_mod.push_back(baris);
+    }
+    fclose(f);
+}
+
 static void ok() {
     std::vector<std::string> v = isi();
     int me = native("PLAYER_PED_ID");
     if (hal == UTAMA) {
-        const Hal tujuan[] = { PLAYER, MOBIL, TELEPORT, SENJATA, CUACA, WAKTU };
-        if (sel < 6) pindah(tujuan[sel]); else g_open = false;
+        const Hal tujuan[] = { PLAYER, MOBIL, TELEPORT, SENJATA, CUACA, WAKTU, MODKEN, MISC };
+        if (sel == 6) scanMod();
+        if (sel < 8) pindah(tujuan[sel]); else g_open = false;
         return;
     }
     if (sel == 0) { pindah(hal == PED ? KATEGORI : hal == KATEGORI ? PLAYER : UTAMA); return; }
-    if (hal == TELEPORT) {
+    if (hal == MODKEN) minta(mauMobil, g_mod[sel - 1].c_str());
+    else if (hal == MISC) {
+        int car = (native("IS_PED_IN_ANY_VEHICLE", A(me), A(0)) & 0xff) ? native("GET_VEHICLE_PED_IS_IN", A(me), A(0)) : 0;
+        if (sel == 1) { g_ammo = !g_ammo; native("SET_PED_INFINITE_AMMO_CLIP", A(me), A(g_ammo)); }
+        else if (sel == 2) g_jump = !g_jump;
+        else if (sel == 3) g_noWanted = !g_noWanted;
+        else if (sel == 4) { g_hilang = !g_hilang; native("SET_ENTITY_VISIBLE", A(me), A(!g_hilang), A(0)); }
+        else if (sel == 5 && car) native("SET_VEHICLE_ON_GROUND_PROPERLY", A(car));
+        else if (sel == 6 && car) native("SET_VEHICLE_FORWARD_SPEED", A(car), F(60.0f));
+    } else if (hal == TELEPORT) {
         const Tempat& t = TEMPAT[sel - 1];
         native("SET_PED_COORDS_KEEP_VEHICLE", A(me), F(t.x), F(t.y), F(t.z));
     } else if (hal == SENJATA) {
@@ -144,6 +187,12 @@ static void gambar() {
     kotak(y, 0.09f, 70, 190, 215, 255);
     tulis("menyoo", 0.095f, y + 0.015f, 0.9f, 4);
     y += 0.09f;
+    static const char* JUDUL[] = { "MAIN MENU", "PLAYER OPTIONS", "VEHICLE OPTIONS", "PED CATEGORY", "MODEL CHANGER", "TELEPORT OPTIONS", "WEAPON OPTIONS", "WEATHER OPTIONS", "TIME OPTIONS", "MOD VEHICLES", "MISC OPTIONS" };
+    std::string nomor = std::to_string(sel + 1) + " / " + std::to_string(n);
+    kotak(y, 0.035f, 0, 0, 0, 255);
+    tulis(JUDUL[hal], 0.028f, y + 0.003f, 0.35f, 0);
+    tulis(nomor.c_str(), 0.20f, y + 0.003f, 0.35f, 0);
+    y += 0.035f;
     for (int i = awal; i < n && i < awal + 10; i++, y += 0.042f) {
         if (i == sel) kotak(y, 0.042f, 230, 70, 20, 255);
         else kotak(y, 0.042f, 0, 0, 0, 170);
@@ -151,9 +200,7 @@ static void gambar() {
         if (hal == UTAMA || hal == KATEGORI) baris += " >";
         tulis(baris.c_str(), 0.028f, y + 0.004f, 0.45f, 4);
     }
-    kotak(y, 0.04f, 70, 190, 215, 255);
-    std::string nomor = std::to_string(sel + 1) + " / " + std::to_string(n);
-    tulis(nomor.c_str(), 0.20f, y + 0.005f, 0.35f, 0);
+    kotak(y, 0.02f, 70, 190, 215, 255);
 }
 
 static bool tekan(int c) { return native("IS_DISABLED_CONTROL_JUST_PRESSED", A(0), A(c)) & 0xff; }
@@ -176,6 +223,8 @@ EXPORT void luvhub_plugin_tick() {
     if (dt < 0 || dt > 250) dt = 0;
     if (g_god) native("SET_ENTITY_INVINCIBLE", A(native("PLAYER_PED_ID")), A(1));
     muat(dt);
+    if (g_jump) native("SET_SUPER_JUMP_THIS_FRAME", A(native("PLAYER_ID")));
+    if (g_noWanted) native("CLEAR_PLAYER_WANTED_LEVEL", A(native("PLAYER_ID")));
 
     if (!g_open) {
         if (tapMs > 0) tapMs -= dt; else taps = 0;
