@@ -23,19 +23,15 @@ static int native(const char* name, T... args) {
     return (int)out[0];
 }
 
-static void text(const char* s, float x, float y) {
-    native("SET_TEXT_FONT", A(0));
-    native("SET_TEXT_SCALE", F(0.0f), F(0.4f));
-    native("SET_TEXT_COLOUR", A(255), A(255), A(255), A(255));
-    native("SET_TEXT_OUTLINE");
-    native("BEGIN_TEXT_COMMAND_DISPLAY_TEXT", S("STRING"));
-    native("ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME", S(s));
-    native("END_TEXT_COMMAND_DISPLAY_TEXT", F(x), F(y), A(0));
-}
 
 
 // Kontrol: kamera (0) 3x = buka. Pas kebuka: kamera = naik, ganti karakter (19) = turun, HP (27) = OK.
-enum Hal { UTAMA, PLAYER, MOBIL, KATEGORI, PED };
+enum Hal { UTAMA, PLAYER, MOBIL, KATEGORI, PED, TELEPORT, SENJATA, CUACA, WAKTU };
+struct Tempat { const char* nama; float x, y, z; };
+static const Tempat TEMPAT[] = { {"Rumah Michael",-802,175,72}, {"Bandara LS",-1037,-2737,20}, {"Sandy Shores",1747,3273,41}, {"Gunung Chiliad",450,5566,796} };
+static const char* SENJATA_[] = { "WEAPON_PISTOL", "WEAPON_SMG", "WEAPON_ASSAULTRIFLE", "WEAPON_PUMPSHOTGUN", "WEAPON_RPG", "WEAPON_KNIFE" };
+static const char* CUACA_[] = { "EXTRASUNNY", "CLEAR", "CLOUDS", "RAIN", "THUNDER", "FOGGY", "XMAS" };
+static const int JAM[] = { 0, 6, 12, 18 };
 static Hal hal = UTAMA;
 static bool g_open = false, g_god = false;
 static int sel = 0, taps = 0, tapMs = 0, last = 0, mauPed = 0, mauMobil = 0, tungguMs = 0;
@@ -43,10 +39,14 @@ static const char* kat = "";
 static const char* MODEL_MOBIL[] = { "adder", "sultan", "banshee", "futo", "police", "bati" };
 
 static std::vector<std::string> isi() {
-    if (hal == UTAMA) return {"Player", "Kendaraan", "Tutup"};
+    if (hal == UTAMA) return {"Player Options", "Vehicle Options", "Teleport Options", "Weapon Options", "Weather Options", "Time Options", "Close"};
     if (hal == PLAYER) return {"< Kembali", g_god ? "God Mode: ON" : "God Mode: OFF", "Isi Darah", "Ganti Model"};
     std::vector<std::string> v = {"< Kembali"};
-    if (hal == MOBIL) { v.push_back("Benerin Mobil"); for (const char* m : MODEL_MOBIL) v.push_back(m); }
+    if (hal == TELEPORT) { for (const Tempat& t : TEMPAT) v.push_back(t.nama); }
+    else if (hal == SENJATA) { for (const char* w : SENJATA_) v.push_back(w + 7); }
+    else if (hal == CUACA) { for (const char* c : CUACA_) v.push_back(c); }
+    else if (hal == WAKTU) { for (int j : JAM) v.push_back("Jam " + std::to_string(j)); }
+    else if (hal == MOBIL) { v.push_back("Benerin Mobil"); for (const char* m : MODEL_MOBIL) v.push_back(m); }
     else for (const Ped& p : DAFTAR_PED) {
         if (hal == KATEGORI) { if (v.size() == 1 || v.back() != p.kategori) v.push_back(p.kategori); }
         else if (!strcmp(p.kategori, kat)) v.push_back(p.nama);
@@ -64,9 +64,20 @@ static void minta(int& slot, const char* model) {
 static void ok() {
     std::vector<std::string> v = isi();
     int me = native("PLAYER_PED_ID");
-    if (hal == UTAMA) { if (sel == 0) pindah(PLAYER); else if (sel == 1) pindah(MOBIL); else g_open = false; return; }
+    if (hal == UTAMA) {
+        const Hal tujuan[] = { PLAYER, MOBIL, TELEPORT, SENJATA, CUACA, WAKTU };
+        if (sel < 6) pindah(tujuan[sel]); else g_open = false;
+        return;
+    }
     if (sel == 0) { pindah(hal == PED ? KATEGORI : hal == KATEGORI ? PLAYER : UTAMA); return; }
-    if (hal == PLAYER) {
+    if (hal == TELEPORT) {
+        const Tempat& t = TEMPAT[sel - 1];
+        native("SET_PED_COORDS_KEEP_VEHICLE", A(me), F(t.x), F(t.y), F(t.z));
+    } else if (hal == SENJATA) {
+        native("GIVE_WEAPON_TO_PED", A(me), A(native("GET_HASH_KEY", S(SENJATA_[sel - 1]))), A(250), A(0), A(1));
+    } else if (hal == CUACA) native("SET_WEATHER_TYPE_NOW_PERSIST", S(CUACA_[sel - 1]));
+    else if (hal == WAKTU) native("SET_CLOCK_TIME", A(JAM[sel - 1]), A(0), A(0));
+    else if (hal == PLAYER) {
         if (sel == 1) { g_god = !g_god; native("SET_ENTITY_INVINCIBLE", A(me), A(g_god)); }
         else if (sel == 2) native("SET_ENTITY_HEALTH", A(me), A(native("GET_ENTITY_MAX_HEALTH", A(me))), A(0));
         else pindah(KATEGORI);
@@ -112,6 +123,39 @@ static void muat(int dt) {
     *slot = 0;
 }
 
+static void kotak(float y, float h, int r, int g, int b, int a) {  // y = tepi atas
+    native("DRAW_RECT", F(0.135f), F(y + h / 2), F(0.23f), F(h), A(r), A(g), A(b), A(a));
+}
+
+static void tulis(const char* s, float x, float y, float skala, int font) {
+    native("SET_TEXT_FONT", A(font));
+    native("SET_TEXT_SCALE", F(0.0f), F(skala));
+    native("SET_TEXT_COLOUR", A(255), A(255), A(255), A(255));
+    native("BEGIN_TEXT_COMMAND_DISPLAY_TEXT", S("STRING"));
+    native("ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME", S(s));
+    native("END_TEXT_COMMAND_DISPLAY_TEXT", F(x), F(y), A(0));
+}
+
+// Gaya Menyoo: header biru, baris terpilih oranye, footer biru
+static void gambar() {
+    std::vector<std::string> v = isi();
+    int n = (int)v.size(), awal = sel / 10 * 10;
+    float y = 0.10f;
+    kotak(y, 0.09f, 70, 190, 215, 255);
+    tulis("menyoo", 0.095f, y + 0.015f, 0.9f, 4);
+    y += 0.09f;
+    for (int i = awal; i < n && i < awal + 10; i++, y += 0.042f) {
+        if (i == sel) kotak(y, 0.042f, 230, 70, 20, 255);
+        else kotak(y, 0.042f, 0, 0, 0, 170);
+        std::string baris = v[i];
+        if (hal == UTAMA || hal == KATEGORI) baris += " >";
+        tulis(baris.c_str(), 0.028f, y + 0.004f, 0.45f, 4);
+    }
+    kotak(y, 0.04f, 70, 190, 215, 255);
+    std::string nomor = std::to_string(sel + 1) + " / " + std::to_string(n);
+    tulis(nomor.c_str(), 0.20f, y + 0.005f, 0.35f, 0);
+}
+
 static bool tekan(int c) { return native("IS_DISABLED_CONTROL_JUST_PRESSED", A(0), A(c)) & 0xff; }
 
 EXPORT bool luvhub_plugin_init() {
@@ -149,13 +193,7 @@ EXPORT void luvhub_plugin_tick() {
     else if (tekan(27)) ok();
     if (!g_open) return;
 
-    std::vector<std::string> v = isi();
-    int awal = sel / 8 * 8;
-    text("=== TRAINER AGUS ===", 0.04f, 0.30f);
-    for (int i = awal; i < (int)v.size() && i < awal + 8; i++) {
-        std::string baris = (i == sel ? "> " : "   ") + v[i];
-        text(baris.c_str(), 0.04f, 0.34f + 0.035f * (i - awal));
-    }
+    gambar();
 }
 
 EXPORT void luvhub_plugin_unload() {
