@@ -41,7 +41,8 @@ static const Item ITEM[] = { {"Burger",15,35,0,5}, {"Sandwich",10,25,0,0}, {"Air
 static const int N = 6;
 static const float TOKO[][3] = { {25.7f,-1347.3f,29.5f}, {-48.5f,-1757.5f,29.4f}, {-707.5f,-914.3f,19.2f}, {373.9f,325.6f,103.6f}, {1961.5f,3740.7f,32.3f}, {1729.2f,6414.1f,35.0f} };
 // penurunan per menit
-static const float TURUN_LAPAR = 2.0f, TURUN_HAUS = 3.0f, TURUN_ENERGI = 1.5f;
+static const float TURUN_LAPAR = 12.0f, TURUN_HAUS = 18.0f, TURUN_ENERGI = 9.0f;  // 6x
+static int blip[6] = {0};
 
 static float lapar = 100, haus = 100, energi = 100, dmgAcc = 0, saveAcc = 0;
 static int tas[N], last = 0, sel = 0, msgMs = 0;
@@ -113,6 +114,32 @@ static void pakai(int i) {
     info("Dipakai"); simpan();
 }
 
+static void pasangBlip() {
+    for (int i = 0; i < 6; i++) {
+        if (blip[i] && (native("DOES_BLIP_EXIST", A(blip[i])) & 0xff)) continue;
+        blip[i] = native("ADD_BLIP_FOR_COORD", F(TOKO[i][0]), F(TOKO[i][1]), F(TOKO[i][2]));
+        native("SET_BLIP_SPRITE", A(blip[i]), A(52));
+        native("SET_BLIP_COLOUR", A(blip[i]), A(2));
+        native("SET_BLIP_SCALE", A(blip[i]), F(0.9f));
+    }
+}
+
+// true = laut; sungai, muara, sama danau = false (dikira-kira dari ketinggian + nama zona)
+static bool diLaut() {
+    const uint64_t in[] = { A(native("PLAYER_PED_ID")), F(0.0f), F(0.0f), F(0.0f) };
+    uint64_t out[8] = {0}, nama[8] = {0};
+    if (!g_call("GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS", in, 4, out)) return false;
+    float p[3];
+    for (int i = 0; i < 3; i++) memcpy(&p[i], &out[i], 4);
+    const uint64_t c[] = { F(p[0]), F(p[1]), F(p[2]) };
+    if (p[2] > 3.0f || !g_call("GET_NAME_OF_ZONE", c, 3, nama) || !nama[0]) return false;
+    const char* z = (const char*)(uintptr_t)nama[0];
+    static const char* const LAUT[] = { "OCEANA", "BEACH", "DELBE", "PBLUFF" };
+    for (const char* laut : LAUT)
+        if (!strcmp(z, laut)) return true;
+    return false;
+}
+
 static void bar(const char* label, float v, float y, int r, int g, int b) {
     rect(0.805f, y, 0.175f, 0.034f, 0, 0, 0, 170);
     tulis(label, 0.810f, y + 0.001f, 0.34f);
@@ -123,16 +150,24 @@ static void bar(const char* label, float v, float y, int r, int g, int b) {
 
 // ===== SENTUH =====
 static float tx = 0, ty = 0;
-static bool tap = false, tahan = false;
+static bool tap = false, tunda = false;
+static int tesMs = 0;
 static float axis(int c) {
     int r = native("GET_DISABLED_CONTROL_NORMAL", A(0), A(c));
     float f; memcpy(&f, &r, 4); return f;
 }
+static bool pencet(int c) {
+    return (native("IS_CONTROL_JUST_PRESSED", A(0), A(c)) & 0xff) || (native("IS_DISABLED_CONTROL_JUST_PRESSED", A(0), A(c)) & 0xff);
+}
+// Ngikutin mod lama: kursor 239/240 dimatiin dulu, baru dibaca
 static void bacaSentuh() {
-    bool kini = axis(237) > 0.5f || axis(24) > 0.5f;   // 237 = klik kursor, 24 = cadangan
-    tap = kini && !tahan;
-    tahan = kini;
-    tx = axis(239); ty = axis(240);                    // posisi kursor 0..1
+    native("DISABLE_CONTROL_ACTION", A(0), A(237), A(1));
+    native("DISABLE_CONTROL_ACTION", A(0), A(239), A(1));
+    native("DISABLE_CONTROL_ACTION", A(0), A(240), A(1));
+    tap = tunda;                       // dipakai 1 frame kemudian biar posisinya udah update
+    tunda = pencet(237) || pencet(24);
+    tx = axis(239); ty = axis(240);
+    if (tap) tesMs = 2000;
 }
 static bool kena(float x, float y, float w, float h) { return tap && tx >= x && tx <= x + w && ty >= y && ty <= y + h; }
 
@@ -227,9 +262,12 @@ EXPORT void luvhub_plugin_tick() {
     saveAcc += dt;
     if (saveAcc > 30000) { simpan(); saveAcc = 0; }
 
-    bar("Lapar", lapar, 0.20f, 240, 150, 40);
-    bar("Haus", haus, 0.238f, 50, 160, 240);
-    bar("Energi", energi, 0.276f, 90, 210, 90);
+    bar("Lapar", lapar, 0.235f, 240, 150, 40);
+    bar("Haus", haus, 0.273f, 50, 160, 240);
+    bar("Energi", energi, 0.311f, 90, 210, 90);
+
+    static int blipMs = 0;
+    if ((blipMs -= dt) <= 0) { pasangBlip(); blipMs = 3000; }
 
     float jarak;
     int t = terdekat(jarak);
@@ -237,13 +275,26 @@ EXPORT void luvhub_plugin_tick() {
         F(0), F(0), F(0), F(0), F(0), F(0), F(1.2f), F(1.2f), F(0.6f), A(230), A(120), A(30), A(150),
         A(0), A(0), A(2), A(0), A(0), A(0), A(0));
     bool diToko = jarak < 3.0f;
-    if (msgMs > 0) { msgMs -= dt; tulis(pesan, 0.38f, 0.12f, 0.45f); }
+    if (msgMs > 0) { msgMs -= dt; tulis(pesan, 0.27f, 0.17f, 0.45f); }
 
     bacaSentuh();
+    if (tesMs > 0) {                   // info tes, buang kalo udah beres
+        static char t[48];
+        snprintf(t, sizeof(t), "tap x=%.2f y=%.2f", tx, ty);
+        tesMs -= dt; tulis(t, 0.45f, 0.93f, 0.45f);
+    }
+    if (!buka && (native("IS_ENTITY_IN_WATER", A(me)) & 0xff)) {
+        rect(0.44f, 0.70f, 0.12f, 0.07f, 30, 120, 210, 220);
+        tulis("MINUM", 0.474f, 0.712f, 0.55f);
+        if (kena(0.44f, 0.70f, 0.12f, 0.07f)) {
+            if (diLaut()) { haus = batas(haus + 10); info("Minum air laut (Haus +10)"); }
+            else info("Lu dodol atau gimana sih empruy, air danau diisep");
+        }
+    }
     if (!buka) {
-        ikon(6, 0.905f, 0.315f, 0.065f, 0.13f);
+        ikon(6, 0.905f, 0.355f, 0.065f, 0.13f);
         if (diToko) tulis("Ketuk tas buat belanja", 0.40f, 0.82f, 0.45f);
-        if (kena(0.905f, 0.315f, 0.065f, 0.13f)) { buka = true; belanja = diToko; sel = 0; }
+        if (kena(0.905f, 0.355f, 0.065f, 0.13f)) { buka = true; belanja = diToko; sel = 0; }
         return;
     }
     native("DISABLE_CONTROL_ACTION", A(0), A(24), A(1));
@@ -258,5 +309,11 @@ EXPORT void luvhub_plugin_tick() {
 
 EXPORT void luvhub_plugin_unload() {
     simpan();
+    for (int& b : blip) {
+        static int h;
+        h = b;
+        if (h) native("REMOVE_BLIP", (uint64_t)(uintptr_t)&h);
+        b = 0;
+    }
     g_call = nullptr;
 }
