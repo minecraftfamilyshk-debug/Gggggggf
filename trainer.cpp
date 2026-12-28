@@ -28,13 +28,15 @@ static int native(const char* name, T... args) {
 
 
 
-// Kontrol: ganti karakter (19) = buka. Pas kebuka: kamera (0) = naik, ganti karakter = turun, HP (27) = OK.
-enum Hal { UTAMA, PLAYER, MOBIL, KATEGORI, PED, TELEPORT, SENJATA, CUACA, WAKTU, MODKEN, MISC, PLAYERS, SPOONER, SETELAN };
+// Kontrol: ganti karakter (19) = buka. Pas kebuka: analog atas/bawah = pilih, HP (27) = OK.
+enum Hal { UTAMA, PLAYER, MOBIL, KATEGORI, PED, TELEPORT, SENJATA, CUACA, WAKTU, MODKEN, MISC, PLAYERS, SPOONER, SETELAN, PROP_GRUP, PROP_ITEM };
 struct Tempat { const char* nama; float x, y, z; };
 static const Tempat TEMPAT[] = { {"Rumah Michael",-802,175,72}, {"Bandara LS",-1037,-2737,20}, {"Sandy Shores",1747,3273,41}, {"Gunung Chiliad",450,5566,796} };
 static const char* SENJATA_[] = { "WEAPON_PISTOL", "WEAPON_SMG", "WEAPON_ASSAULTRIFLE", "WEAPON_PUMPSHOTGUN", "WEAPON_RPG", "WEAPON_KNIFE", "WEAPON_COMBATPISTOL", "WEAPON_MICROSMG", "WEAPON_CARBINERIFLE", "WEAPON_SNIPERRIFLE", "WEAPON_MINIGUN", "WEAPON_GRENADE", "WEAPON_BAT" };
 static const char* CUACA_[] = { "EXTRASUNNY", "CLEAR", "CLOUDS", "RAIN", "THUNDER", "FOGGY", "XMAS", "OVERCAST", "SMOG", "CLEARING", "BLIZZARD" };
 static const int JAM[] = { 0, 3, 6, 9, 12, 15, 18, 21 };
+static bool g_mele = false, g_boom = false, g_api = false, g_lari = false;
+static bool g_lambat = false, g_bulan = false, g_malam = false, g_panas = false, g_jamStop = false, g_mobilKebal = false;
 static float MENU_X = 0.34f;  // titik tengah menu, ubah kalau masih ketutup tombol
 static std::vector<std::string> g_mod;
 static int g_terkunci = 0;  // jumlah dlc.rpf yang gak kebaca
@@ -47,15 +49,54 @@ static int mauObjek = 0;
 static const char* OBJEK[] = { "prop_mp_ramp_01", "prop_mp_ramp_02", "prop_roadcone02a", "prop_barrier_work05", "prop_bench_01a", "prop_container_01a", "prop_beach_fire" };
 static const char* MODEL_MOBIL[] = { "adder", "sultan", "banshee", "futo", "police", "bati", "zentorno", "t20", "elegy2", "dominator", "sanchez", "buzzard", "lazer", "rhino" };
 
+static std::vector<std::string> g_prop;  // isi PropList.txt (cuma yang prop_)
+static char g_huruf = 'a';
+static std::string g_grup;
+
+static std::string grup(const std::string& p) { return p.substr(5, p.find('_', 5) - 5); }
+
+static void muatProp() {
+    if (!g_prop.empty()) return;
+    Dl_info info;
+    if (!dladdr((void*)&muatProp, &info) || !info.dli_fname) return;
+    std::string d = info.dli_fname;
+    FILE* f = fopen((d.substr(0, d.find_last_of('/') + 1) + "PropList.txt").c_str(), "r");
+    if (!f) return;
+    char b[128];
+    while (fgets(b, sizeof(b), f)) {
+        b[strcspn(b, "\r\n ")] = 0;
+        std::string n = b;
+        for (char& c : n) if (c >= 'A' && c <= 'Z') c += 32;
+        if (n.size() > 5 && n.compare(0, 5, "prop_") == 0) g_prop.push_back(n);
+    }
+    fclose(f);
+    std::sort(g_prop.begin(), g_prop.end());
+}
+
+static std::vector<std::string> daftarProp(Hal h) {
+    std::vector<std::string> v;
+    for (const std::string& p : g_prop) {
+        std::string x;
+        if (h == SPOONER) x = std::string(1, p[5]);
+        else if (h == PROP_GRUP) { if (p[5] != g_huruf) continue; x = grup(p); }
+        else { if (grup(p) != g_grup) continue; x = p.substr(5); }
+        if (std::find(v.begin(), v.end(), x) == v.end()) v.push_back(x);
+    }
+    return v;
+}
+
 static std::vector<std::string> isi() {
     if (hal == UTAMA) return {"Players", "Player Options", "Vehicle Options", "Teleport Options", "Weapon Options", "Weather Options", "Time Options", "Object Spooner", "Misc Options", "Settings"};
     if (hal == PLAYER) return {"< Kembali", g_god ? "God Mode: ON" : "God Mode: OFF", "Isi Darah", "Ganti Model", "Isi Armor"};
     std::vector<std::string> v = {"< Kembali"};
     if (hal == PLAYERS) v.push_back("Player 1 (lu)");
-    else if (hal == SPOONER) { for (const char* o : OBJEK) v.push_back(o + 5); }
+    else if (hal == SPOONER || hal == PROP_GRUP || hal == PROP_ITEM) {
+        if (g_prop.empty()) { for (const char* o : OBJEK) v.push_back(o + 5); }
+        else for (auto& x : daftarProp(hal)) v.push_back(x);
+    }
     else if (hal == SETELAN) { v.push_back("Geser Menu Kiri"); v.push_back("Geser Menu Kanan"); v.push_back("Tutup Menu"); }
     else if (hal == TELEPORT) { for (const Tempat& t : TEMPAT) v.push_back(t.nama); v.push_back("Ke Waypoint"); }
-    else if (hal == SENJATA) { v.push_back("Semua Senjata"); for (const char* w : SENJATA_) v.push_back(w + 7); }
+    else if (hal == SENJATA) { v.push_back(g_mele ? "Explosive Melee: ON" : "Explosive Melee: OFF"); v.push_back(g_boom ? "Peluru Ledak: ON" : "Peluru Ledak: OFF"); v.push_back(g_api ? "Peluru Api: ON" : "Peluru Api: OFF"); v.push_back("Semua Senjata"); for (const char* w : SENJATA_) v.push_back(w + 7); }
     else if (hal == CUACA) { for (const char* c : CUACA_) v.push_back(c); }
     else if (hal == WAKTU) { for (int j : JAM) v.push_back("Jam " + std::to_string(j)); }
     else if (hal == MODKEN) { for (auto& m : g_mod) v.push_back(m); if (g_terkunci) v.push_back("Gak kebaca: " + std::to_string(g_terkunci) + " dlc"); }
@@ -66,6 +107,10 @@ static std::vector<std::string> isi() {
         v.push_back(g_hilang ? "Tak Terlihat: ON" : "Tak Terlihat: OFF");
         v.push_back("Balikin Mobil");
         v.push_back("Ngebut!");
+        v.push_back(g_lari ? "Lari Cepat: ON" : "Lari Cepat: OFF");
+        auto t = [&](const char* n, bool on) { v.push_back(std::string(n) + (on ? ": ON" : ": OFF")); };
+        t("Slow Motion", g_lambat); t("Gravitasi Bulan", g_bulan); t("Night Vision", g_malam);
+        t("Thermal Vision", g_panas); t("Stop Waktu", g_jamStop); t("Mobil Kebal", g_mobilKebal);
     }
     else if (hal == MOBIL) { v.push_back("Benerin Mobil"); v.push_back("Mod Vehicles"); for (const char* m : MODEL_MOBIL) v.push_back(m); }
     else for (const Ped& p : DAFTAR_PED) {
@@ -188,12 +233,18 @@ static void ok() {
     int me = native("PLAYER_PED_ID");
     if (hal == UTAMA) {
         const Hal tujuan[] = { PLAYERS, PLAYER, MOBIL, TELEPORT, SENJATA, CUACA, WAKTU, SPOONER, MISC, SETELAN };
+        if (tujuan[sel] == SPOONER) muatProp();
         pindah(tujuan[sel]);
         return;
     }
-    if (sel == 0) { pindah(hal == PED ? KATEGORI : hal == KATEGORI ? PLAYER : hal == MODKEN ? MOBIL : UTAMA); return; }
+    if (sel == 0) { pindah(hal == PED ? KATEGORI : hal == KATEGORI ? PLAYER : hal == MODKEN ? MOBIL : hal == PROP_ITEM ? PROP_GRUP : hal == PROP_GRUP ? SPOONER : UTAMA); return; }
     if (hal == PLAYERS) pindah(PLAYER);
-    else if (hal == SPOONER) minta(mauObjek, OBJEK[sel - 1]);
+    else if (hal == SPOONER || hal == PROP_GRUP || hal == PROP_ITEM) {
+        if (g_prop.empty()) minta(mauObjek, OBJEK[sel - 1]);
+        else if (hal == SPOONER) { g_huruf = v[sel][0]; pindah(PROP_GRUP); }
+        else if (hal == PROP_GRUP) { g_grup = v[sel]; pindah(PROP_ITEM); }
+        else minta(mauObjek, ("prop_" + v[sel]).c_str());
+    }
     else if (hal == SETELAN) {
         if (sel == 1) MENU_X = std::max(0.12f, MENU_X - 0.05f);
         else if (sel == 2) MENU_X = std::min(0.88f, MENU_X + 0.05f);
@@ -207,14 +258,24 @@ static void ok() {
         else if (sel == 4) { g_hilang = !g_hilang; native("SET_ENTITY_VISIBLE", A(me), A(!g_hilang), A(0)); }
         else if (sel == 5 && car) native("SET_VEHICLE_ON_GROUND_PROPERLY", A(car));
         else if (sel == 6 && car) native("SET_VEHICLE_FORWARD_SPEED", A(car), F(60.0f));
+        else if (sel == 7) { g_lari = !g_lari; native("SET_RUN_SPRINT_MULTIPLIER_FOR_PLAYER", A(native("PLAYER_ID")), F(g_lari ? 1.49f : 1.0f)); }
+        else if (sel == 8) { g_lambat = !g_lambat; native("SET_TIME_SCALE", F(g_lambat ? 0.4f : 1.0f)); }
+        else if (sel == 9) { g_bulan = !g_bulan; native("SET_GRAVITY_LEVEL", A(g_bulan ? 2 : 0)); }
+        else if (sel == 10) { g_malam = !g_malam; native("SET_NIGHTVISION", A(g_malam)); }
+        else if (sel == 11) { g_panas = !g_panas; native("SET_SEETHROUGH", A(g_panas)); }
+        else if (sel == 12) { g_jamStop = !g_jamStop; native("PAUSE_CLOCK", A(g_jamStop)); }
+        else if (sel == 13) { g_mobilKebal = !g_mobilKebal; if (car) native("SET_ENTITY_INVINCIBLE", A(car), A(g_mobilKebal)); }
     } else if (hal == TELEPORT) {
         if (sel <= (int)(sizeof(TEMPAT) / sizeof(TEMPAT[0]))) {
             const Tempat& t = TEMPAT[sel - 1];
             native("SET_PED_COORDS_KEEP_VEHICLE", A(me), F(t.x), F(t.y), F(t.z));
         } else keWaypoint(me);
     } else if (hal == SENJATA) {
-        if (sel == 1) for (const char* w : SENJATA_) beriSenjata(me, w, false);
-        else beriSenjata(me, SENJATA_[sel - 2], true);
+        if (sel == 1) g_mele = !g_mele;
+        else if (sel == 2) g_boom = !g_boom;
+        else if (sel == 3) g_api = !g_api;
+        else if (sel == 4) for (const char* w : SENJATA_) beriSenjata(me, w, false);
+        else beriSenjata(me, SENJATA_[sel - 5], true);
     } else if (hal == CUACA) native("SET_WEATHER_TYPE_NOW_PERSIST", S(CUACA_[sel - 1]));
     else if (hal == WAKTU) native("SET_CLOCK_TIME", A(JAM[sel - 1]), A(0), A(0));
     else if (hal == PLAYER) {
@@ -304,6 +365,17 @@ static void gambar() {
     tulis(nomor.c_str(), MENU_X + 0.07f, y + 0.006f, 0.35f, 0);
 }
 
+// Nilai analog -1..1. Sumbu 31: minus = atas, plus = bawah
+static float analog(int c) {
+    const uint64_t in[] = { A(0), A(c) };
+    uint64_t out[8] = {0};
+    if (!g_call("GET_DISABLED_CONTROL_NORMAL", in, 2, out)) return 0;
+    float v;
+    memcpy(&v, &out[0], 4);
+    return v;
+}
+static int g_arah = 0, g_ulang = 0;
+
 static bool tekan(int c) { return native("IS_DISABLED_CONTROL_JUST_PRESSED", A(0), A(c)) & 0xff; }
 
 EXPORT bool luvhub_plugin_init() {
@@ -327,6 +399,10 @@ EXPORT void luvhub_plugin_tick() {
     if (g_jump) native("SET_SUPER_JUMP_THIS_FRAME", A(native("PLAYER_ID")));
     if (g_noWanted) native("CLEAR_PLAYER_WANTED_LEVEL", A(native("PLAYER_ID")));
 
+    if (g_mele) native("SET_EXPLOSIVE_MELEE_THIS_FRAME", A(native("PLAYER_ID")));
+    if (g_boom) native("SET_EXPLOSIVE_AMMO_THIS_FRAME", A(native("PLAYER_ID")));
+    if (g_api) native("SET_FIRE_AMMO_THIS_FRAME", A(native("PLAYER_ID")));
+
     if (!g_open) {
         // Ketuk tombol beralih karakter (19) = buka. Ganti karakter bawaan dimatiin
         native("DISABLE_CONTROL_ACTION", A(0), A(19), A(1));
@@ -334,11 +410,18 @@ EXPORT void luvhub_plugin_tick() {
         return;
     }
 
-    for (int c : {0, 19, 27}) native("DISABLE_CONTROL_ACTION", A(0), A(c), A(1));
+    for (int c : {0, 19, 27, 30, 31}) native("DISABLE_CONTROL_ACTION", A(0), A(c), A(1));
     int n = (int)isi().size();
-    if (tekan(0)) sel = (sel + n - 1) % n;
-    else if (tekan(19)) sel = (sel + 1) % n;
-    else if (tekan(27)) ok();
+    float y = analog(31);
+    int arah = y < -0.5f ? -1 : y > 0.5f ? 1 : 0;
+    g_ulang -= dt;
+    // Sekali dorong = 1 langkah, ditahan = jalan terus
+    if (arah && (arah != g_arah || g_ulang <= 0)) {
+        sel = (sel + n + arah) % n;
+        g_ulang = arah != g_arah ? 400 : 150;
+    }
+    g_arah = arah;
+    if (tekan(27)) ok();
     if (!g_open) return;
 
     gambar();
@@ -346,5 +429,10 @@ EXPORT void luvhub_plugin_tick() {
 
 EXPORT void luvhub_plugin_unload() {
     if (g_god) native("SET_ENTITY_INVINCIBLE", A(native("PLAYER_PED_ID")), A(0));
+    native("SET_TIME_SCALE", F(1.0f));
+    native("SET_GRAVITY_LEVEL", A(0));
+    native("SET_NIGHTVISION", A(0));
+    native("SET_SEETHROUGH", A(0));
+    native("PAUSE_CLOCK", A(0));
     g_call = nullptr;
 }
