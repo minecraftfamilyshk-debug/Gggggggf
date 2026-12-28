@@ -148,28 +148,10 @@ static void bar(const char* label, float v, float y, int r, int g, int b) {
     rect(0.865f, y + 0.011f, 0.108f * v / 100, 0.012f, gawat ? 230 : r, gawat ? 40 : g, gawat ? 40 : b, 255);
 }
 
-// ===== SENTUH =====
-static float tx = 0, ty = 0;
-static bool tap = false, tunda = false;
-static int tesMs = 0;
-static float axis(int c) {
-    int r = native("GET_DISABLED_CONTROL_NORMAL", A(0), A(c));
-    float f; memcpy(&f, &r, 4); return f;
-}
+// Tombol game: 19 = ganti karakter, 27 = HP
 static bool pencet(int c) {
-    return (native("IS_CONTROL_JUST_PRESSED", A(0), A(c)) & 0xff) || (native("IS_DISABLED_CONTROL_JUST_PRESSED", A(0), A(c)) & 0xff);
+    return (native("IS_DISABLED_CONTROL_JUST_PRESSED", A(0), A(c)) & 0xff) != 0;
 }
-// Ngikutin mod lama: kursor 239/240 dimatiin dulu, baru dibaca
-static void bacaSentuh() {
-    native("DISABLE_CONTROL_ACTION", A(0), A(237), A(1));
-    native("DISABLE_CONTROL_ACTION", A(0), A(239), A(1));
-    native("DISABLE_CONTROL_ACTION", A(0), A(240), A(1));
-    tap = tunda;                       // dipakai 1 frame kemudian biar posisinya udah update
-    tunda = pencet(237) || pencet(24);
-    tx = axis(239); ty = axis(240);
-    if (tap) tesMs = 2000;
-}
-static bool kena(float x, float y, float w, float h) { return tap && tx >= x && tx <= x + w && ty >= y && ty <= y + h; }
 
 // Ikon digambar dari kotak: {item, x, y, w, h, r, g, b} dalam persen ukuran slot
 struct K { int id, x, y, w, h, r, g, b; };
@@ -200,7 +182,7 @@ static void ikon(int id, float x, float y, float w, float h) {
         if (k.id == id) rect(x + w * k.x / 100, y + h * k.y / 100, w * k.w / 100, h * k.h / 100, k.r, k.g, k.b, 255);
 }
 
-// Grid 4 x 3, slot kira-kira persegi di layar lebar
+// Grid 4 x 3
 static const float GX = 0.06f, GY = 0.22f, SW = 0.075f, SH = 0.16f, DY = 0.72f;
 static void slotPos(int i, float& x, float& y) { x = GX + (i % 4) * (SW + 0.005f); y = GY + (i / 4) * (SH + 0.008f); }
 
@@ -220,13 +202,13 @@ static void menu() {
         tulis(teks, x + SW - 0.018f, y + SH - 0.045f, 0.38f);
     }
     rect(GX, DY, 0.315f, 0.10f, 50, 110, 200, 230);
-    tulis(ITEM[sel].nama, GX + 0.008f, DY + 0.005f, 0.55f);
-    snprintf(teks, sizeof(teks), "$%d   Lapar +%.0f  Haus +%.0f  Energi +%.0f", ITEM[sel].harga, ITEM[sel].lapar, ITEM[sel].haus, ITEM[sel].energi);
-    tulis(teks, GX + 0.008f, DY + 0.055f, 0.34f);
+    tulis(sel < N ? ITEM[sel].nama : "Tutup", GX + 0.008f, DY + 0.005f, 0.55f);
+    if (sel < N) snprintf(teks, sizeof(teks), "$%d   Lapar +%.0f  Haus +%.0f  Energi +%.0f", ITEM[sel].harga, ITEM[sel].lapar, ITEM[sel].haus, ITEM[sel].energi);
+    if (sel < N) tulis(teks, GX + 0.008f, DY + 0.055f, 0.34f);
     rect(GX, 0.835f, 0.155f, 0.07f, 0, 0, 0, 230);
-    tulis(belanja ? "BELI" : "PAKAI", GX + 0.055f, 0.848f, 0.5f);
+    tulis(belanja ? "HP = BELI" : "HP = PAKAI", GX + 0.035f, 0.848f, 0.5f);
     rect(GX + 0.16f, 0.835f, 0.155f, 0.07f, 0, 0, 0, 230);
-    tulis("TUTUP", GX + 0.212f, 0.848f, 0.5f);
+    tulis("KARAKTER = GESER", GX + 0.170f, 0.848f, 0.5f);
 }
 
 EXPORT bool luvhub_plugin_init() {
@@ -277,33 +259,35 @@ EXPORT void luvhub_plugin_tick() {
     bool diToko = jarak < 3.0f;
     if (msgMs > 0) { msgMs -= dt; tulis(pesan, 0.27f, 0.17f, 0.45f); }
 
-    bacaSentuh();
-    if (tesMs > 0) {                   // info tes, buang kalo udah beres
-        static char t[48];
-        snprintf(t, sizeof(t), "tap x=%.2f y=%.2f", tx, ty);
-        tesMs -= dt; tulis(t, 0.45f, 0.93f, 0.45f);
-    }
-    if (!buka && (native("IS_ENTITY_IN_WATER", A(me)) & 0xff)) {
-        rect(0.44f, 0.70f, 0.12f, 0.07f, 30, 120, 210, 220);
-        tulis("MINUM", 0.474f, 0.712f, 0.55f);
-        if (kena(0.44f, 0.70f, 0.12f, 0.07f)) {
-            if (diLaut()) { haus = batas(haus + 10); info("Minum air laut (Haus +10)"); }
-            else info("Lu dodol atau gimana sih empruy, air danau diisep");
-        }
-    }
+    native("DISABLE_CONTROL_ACTION", A(0), A(19), A(1));
+    bool air = (native("IS_ENTITY_IN_WATER", A(me)) & 0xff) != 0;
+    if (buka || air) native("DISABLE_CONTROL_ACTION", A(0), A(27), A(1));
+
     if (!buka) {
         ikon(6, 0.905f, 0.355f, 0.065f, 0.13f);
-        if (diToko) tulis("Ketuk tas buat belanja", 0.40f, 0.82f, 0.45f);
-        if (kena(0.905f, 0.355f, 0.065f, 0.13f)) { buka = true; belanja = diToko; sel = 0; }
+        if (air) {
+            tulis("Tombol HP = MINUM", 0.43f, 0.75f, 0.5f);
+            if (pencet(27)) {
+                if (diLaut()) { haus = batas(haus + 10); info("Minum air laut (Haus +10)"); }
+                else info("Lu dodol atau gimana sih empruy, air danau diisep");
+            }
+        }
+        if (diToko) tulis("Ganti karakter 3x buat belanja", 0.38f, 0.82f, 0.45f);
+        static int taps = 0, tapMs = 0;
+        if (tapMs > 0) tapMs -= dt; else taps = 0;
+        if (pencet(19)) {
+            if (!taps) tapMs = 2000;          // 3 kali dalam 2 detik
+            if (++taps >= 3) { buka = true; belanja = diToko; sel = taps = 0; }
+        }
         return;
     }
-    native("DISABLE_CONTROL_ACTION", A(0), A(24), A(1));
-    for (int i = 0; i < N; i++) {
-        float x, y; slotPos(i, x, y);
-        if (kena(x, y, SW, SH)) sel = i;
+    // sel 0..N-1 = barang, N = tutup
+    if (pencet(19)) sel = (sel + 1) % (N + 1);
+    else if (pencet(27)) {
+        if (sel == N) buka = false;
+        else if (belanja) beli(sel);
+        else pakai(sel);
     }
-    if (kena(GX, 0.835f, 0.155f, 0.07f)) { if (belanja) beli(sel); else pakai(sel); }
-    if (kena(GX + 0.16f, 0.835f, 0.155f, 0.07f)) buka = false;
     if (buka) menu();
 }
 
