@@ -176,24 +176,38 @@ static std::string folderPlugin() {
     return d.substr(0, d.find_last_of('/') + 1);
 }
 
-// Folder dlcpacks: isi path-nya di lokasi_dlcpacks.txt, default-nya <folder plugin>/dlcpacks
+// Telusuri isi satu dlcpack: baca semua .rpf, plus .yft yang udah diekstrak
+static void telusuri(const std::string& dir, int dalam) {
+    DIR* d = opendir(dir.c_str());
+    if (!d) return;
+    while (dirent* x = readdir(d)) {
+        if (x->d_name[0] == '.') continue;
+        std::string path = dir + "/" + x->d_name, nama = x->d_name;
+        for (char& c : nama) if (c >= 'A' && c <= 'Z') c += 32;
+        std::string ext = nama.size() > 4 ? nama.substr(nama.size() - 4) : "";
+        if (ext == ".rpf") {
+            if (FILE* f = fopen(path.c_str(), "rb")) {
+                if (!bacaRpf(f, 0, 0)) g_terkunci++;
+                fclose(f);
+            }
+        } else if (ext == ".yft") {
+            std::string dasar = nama.substr(0, nama.size() - 4);
+            if (dasar.size() > 3 && dasar.compare(dasar.size() - 3, 3, "_hi") == 0) dasar.resize(dasar.size() - 3);
+            tambahMod(dasar);
+        } else if (dalam < 5) telusuri(path, dalam + 1);
+    }
+    closedir(d);
+}
+
+// Default: lokasi mod di HP. Bisa diganti lewat lokasi_dlcpacks.txt
 static void scanDlc() {
-    std::string root = folderPlugin() + "dlcpacks";
+    std::string root = "/storage/emulated/0/Download/files/game/mods/update/android/dlcpacks";
     if (FILE* f = fopen((folderPlugin() + "lokasi_dlcpacks.txt").c_str(), "r")) {
         char b[512];
         if (fgets(b, sizeof(b), f)) { b[strcspn(b, "\r\n")] = 0; if (b[0]) root = b; }
         fclose(f);
     }
-    DIR* d = opendir(root.c_str());
-    if (!d) return;
-    while (dirent* x = readdir(d)) {
-        if (x->d_name[0] == '.') continue;
-        FILE* f = fopen((root + "/" + x->d_name + "/dlc.rpf").c_str(), "rb");
-        if (!f) continue;
-        if (!bacaRpf(f, 0, 0)) g_terkunci++;
-        fclose(f);
-    }
-    closedir(d);
+    telusuri(root, 0);
 }
 
 // Gabungan: hasil scan dlcpacks + daftar manual mod_kendaraan.txt
